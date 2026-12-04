@@ -147,6 +147,7 @@ class MainActivity : FragmentActivity() {
         VideoController.pause()
         updateVideoNotification()
         com.shahaabapps.filestorm.data.vault.VaultSession.lockAllIfLeaving()
+        com.shahaabapps.filestorm.data.vault.VaultSession.expireNow()
         // Re-lock whenever the app leaves the foreground.
         if (Prefs.biometricLock) locked = true
         com.shahaabapps.filestorm.data.FolderLocks.clearSession()

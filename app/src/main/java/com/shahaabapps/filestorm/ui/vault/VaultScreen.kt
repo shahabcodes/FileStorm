@@ -102,8 +102,16 @@ fun VaultScreen(
     val run by VaultSession.run.collectAsState()
 
     // Recomposes when a vault opens or closes.
-    val revision = VaultSession.revision
+    val revision by VaultSession.revision.collectAsState()
     val unlocked = remember(revision, path) { VaultSession.isUnlocked(root) }
+    // Reading a key no longer sweeps expired ones — a composable must not have
+    // side effects — so the sweep is driven from here while the screen is up.
+    androidx.compose.runtime.LaunchedEffect(unlocked) {
+        while (unlocked) {
+            kotlinx.coroutines.delay(20_000)
+            VaultSession.expireNow()
+        }
+    }
     val isVault = remember(revision, path, run.summary) { folder.isVault() }
 
     var creating by remember { mutableStateOf(false) }

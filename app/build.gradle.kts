@@ -11,8 +11,8 @@ android {
         applicationId = "com.shahaabapps.filestorm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 86
-        versionName = "1.85"
+        versionCode = 87
+        versionName = "1.86"
     }
 
     // CI signs every build with the same keystore (from GitHub secrets) so updates

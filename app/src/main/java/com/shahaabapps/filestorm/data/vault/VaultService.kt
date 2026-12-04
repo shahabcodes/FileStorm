@@ -13,6 +13,7 @@ import com.shahaabapps.filestorm.MainActivity
 import com.shahaabapps.filestorm.util.Formatters
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
@@ -27,6 +28,7 @@ class VaultService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var watcher: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -40,15 +42,34 @@ class VaultService : Service() {
             VaultSession.cancel()
             return START_NOT_STICKY
         }
+        // startForeground has to happen within a few seconds of being started,
+        // even when there is nothing to do, or the system kills the process.
         startForeground(NOTIFICATION_ID, build("Preparing…", 0, true))
+
+        // A killed run used to come back here on START_STICKY with a null
+        // intent: a fresh VaultSession with no run, no master key (it only ever
+        // lived in memory) and nothing to do — holding a four-hour wake lock
+        // behind an ongoing notification the user could not dismiss.
+        if (!VaultSession.run.value.active) {
+            stopEverything()
+            return START_NOT_STICKY
+        }
+
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FileStorm:vault")
                 .apply { acquire(4 * 60 * 60 * 1000L) }
         }
-        scope.launch {
+        // A second start must not leave the first collector running.
+        watcher?.cancel()
+        watcher = scope.launch {
             VaultSession.run.collectLatest { run ->
-                if (!run.active) return@collectLatest
+                if (!run.active) {
+                    // Stop on our own account rather than waiting to be told,
+                    // so the notification cannot outlive the work.
+                    stopEverything()
+                    return@collectLatest
+                }
                 val p = run.progress
                 val verb = if (run.locking) "Encrypting" else "Decrypting"
                 val text = when (p.phase) {
@@ -66,7 +87,16 @@ class VaultService : Service() {
                 notify(build("$verb · $text", (p.fraction * 100).toInt(), p.phase == VaultPhase.SCANNING))
             }
         }
-        return START_STICKY
+        // Never sticky: the master key is gone with the process, so a restart
+        // could not resume anything even if it wanted to.
+        return START_NOT_STICKY
+    }
+
+    private fun stopEverything() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
     }
 
     private fun build(text: String, percent: Int, indeterminate: Boolean): Notification {

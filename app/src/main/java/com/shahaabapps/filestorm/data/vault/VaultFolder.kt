@@ -47,13 +47,43 @@ class VaultFolder(val root: File) {
         root.listFiles()?.forEach { shard ->
             if (shard.isDirectory && shard.name.length == 2 && shard.name.all { it.isLetterOrDigit() }) {
                 shard.listFiles()?.forEach { file ->
-                    if (file.isFile && file.extension == VaultContainer.EXTENSION) out.add(file)
+                    if (isSealed(file)) out.add(file)
                 }
-            } else if (shard.isFile && shard.extension == VaultContainer.EXTENSION) {
+            } else if (isSealed(shard)) {
                 out.add(shard)
             }
         }
         return out
+    }
+
+    /**
+     * A container always carries a header, so a zero-length .fsv is never one:
+     * it is the empty claim [allocate] staked for a file that was interrupted
+     * before a single byte was written. Listing it as encrypted made unlock
+     * report a permanent failure, which in turn kept the keyfile and left the
+     * folder marked as a vault with no way back.
+     */
+    private fun isSealed(file: File): Boolean =
+        file.isFile && file.extension == VaultContainer.EXTENSION && file.length() > 0L
+
+    /**
+     * Deletes the empty claims described above, returning how many went. Call
+     * it at the start of a run, before any worker calls [allocate] — a claim
+     * made by a worker already running is indistinguishable from an orphan.
+     */
+    fun sweepEmptyClaims(): Int {
+        var removed = 0
+        root.listFiles()?.forEach { shard ->
+            if (!isShard(shard)) return@forEach
+            shard.listFiles()?.forEach { file ->
+                if (file.isFile && file.extension == VaultContainer.EXTENSION &&
+                    file.length() == 0L && file.delete()
+                ) {
+                    removed++
+                }
+            }
+        }
+        return removed
     }
 
     /**

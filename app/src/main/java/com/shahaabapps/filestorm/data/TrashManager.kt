@@ -315,6 +315,41 @@ object TrashManager {
         failed
     }
 
+    /**
+     * Moves one file to the Trash without touching the app-wide progress
+     * dialog, for callers that already show their own.
+     *
+     * The vault disposes of originals one at a time from several encryption
+     * workers. Routed through [moveToTrash] that was a begin/finish cycle per
+     * photo, so locking a folder of 500 flashed the trash dialog 500 times over
+     * whatever the user was looking at. The index work is identical and runs
+     * under the same lock.
+     */
+    suspend fun moveOneQuietly(entry: FsEntry): Boolean = onTrashScope {
+        val src = entry.toFile()
+        if (!src.exists()) return@onTrashScope true
+        val index = indexNow().toMutableList()
+        val target = uniqueTrashTarget(trashDirFor(src), entry.name)
+        val item = TrashItem(
+            trashName = target.name,
+            originalPath = entry.path,
+            name = entry.name,
+            deletedAt = System.currentTimeMillis(),
+            size = entry.size,
+            isDirectory = entry.isDirectory,
+            trashPath = target.absolutePath,
+        )
+        writeSidecar(item)
+        if (!relocate(src, target)) {
+            runCatching { sidecarOf(target).delete() }
+            return@onTrashScope false
+        }
+        index.add(item)
+        writeIndex(index)
+        items = index.filter { it.trashFile().exists() }
+        true
+    }
+
     suspend fun restore(selection: List<TrashItem>): Int = onTrashScope {
         val index = indexNow().toMutableList()
         var failed = 0

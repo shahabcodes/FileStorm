@@ -103,10 +103,18 @@ object VaultOperations {
             record(VaultState.PLACED)
 
             onStep?.invoke(VaultStep.REMOVE_ORIGINAL)
-            if (removeOriginal) source.delete()
-
-            onStep?.invoke(VaultStep.RECORD_DONE)
-            record(VaultState.DONE)
+            // DONE is documented as "original removed, nothing left to do", and
+            // recovery skips a DONE record on that basis. So it is only written
+            // once the original really has gone. When disposal is the caller's
+            // job (removeOriginal = false, which is how lockFolder calls this)
+            // the record stops at PLACED and the caller appends DONE after its
+            // own disposal succeeds; a crash in that window then leaves PLACED,
+            // which recovery already knows how to finish.
+            if (removeOriginal) {
+                source.delete()
+                onStep?.invoke(VaultStep.RECORD_DONE)
+                record(VaultState.DONE)
+            }
             VaultOutcome(ok = true, info = info)
         } catch (t: Throwable) {
             VaultOutcome(ok = false, error = t.message ?: t::class.java.simpleName)
@@ -122,6 +130,13 @@ object VaultOperations {
         journal: VaultJournal,
         masterKey: ByteArray,
         removeOriginal: Boolean = true,
+        /**
+         * How an original is disposed of once its encrypted copy is proven.
+         * Defaults to a plain delete; lockFolder passes the user's choice, so
+         * resuming an interrupted run does not quietly skip the Trash they
+         * asked for.
+         */
+        dispose: (File) -> Boolean = { it.delete() },
         onRecovered: ((VaultRecord, String) -> Unit)? = null,
     ): Int {
         val pending = journal.unfinished()
@@ -136,6 +151,11 @@ object VaultOperations {
                 // leave the original for the run to pick up again.
                 VaultState.STARTED, VaultState.WRITTEN -> {
                     temp.delete()
+                    // Nothing was ever written to the target at these states;
+                    // it is only the empty name claimed up front. Left behind it
+                    // lists as an encrypted file forever, and every later unlock
+                    // reports a failure it cannot explain or clear.
+                    if (target.length() == 0L) target.delete()
                     journal.append(record.copy(state = VaultState.FAILED, detail = "interrupted; original kept"))
                     onRecovered?.invoke(record, "discarded unverified temp")
                 }
@@ -149,8 +169,9 @@ object VaultOperations {
                     }
                     if (placed && verifyOnDisk(target, masterKey)) {
                         journal.append(record.copy(state = VaultState.PLACED))
-                        if (removeOriginal) source.delete()
-                        journal.append(record.copy(state = VaultState.DONE))
+                        if (!removeOriginal || !source.exists() || dispose(source)) {
+                            journal.append(record.copy(state = VaultState.DONE))
+                        }
                         onRecovered?.invoke(record, "completed a verified file")
                     } else {
                         temp.delete()
@@ -162,8 +183,9 @@ object VaultOperations {
                 // In place already; only the original's removal was missed.
                 VaultState.PLACED -> {
                     if (verifyOnDisk(target, masterKey)) {
-                        if (removeOriginal) source.delete()
-                        journal.append(record.copy(state = VaultState.DONE))
+                        if (!removeOriginal || !source.exists() || dispose(source)) {
+                            journal.append(record.copy(state = VaultState.DONE))
+                        }
                         onRecovered?.invoke(record, "removed the leftover original")
                     } else {
                         journal.append(record.copy(state = VaultState.FAILED, detail = "target unreadable; original kept"))

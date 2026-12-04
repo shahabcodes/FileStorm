@@ -1,9 +1,6 @@
 package com.shahaabapps.filestorm.data.vault
 
 import android.content.Context
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import com.shahaabapps.filestorm.data.FileRepository
 import com.shahaabapps.filestorm.data.FsEntry
 import com.shahaabapps.filestorm.data.TrashManager
@@ -16,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class VaultRun(
     val root: String = "",
@@ -35,27 +34,57 @@ data class VaultRun(
 object VaultSession {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val unlocked = HashMap<String, ByteArray>()
-    private val unlockedAt = HashMap<String, Long>()
+
+    // Concurrent, because these are touched from three places at once: the UI
+    // thread (VaultScreen reads keyFor/isUnlocked straight from a composable),
+    // Dispatchers.Default while a passphrase is being derived, and the engine's
+    // worker pool when a run starts. A plain HashMap resizing under a
+    // concurrent read can return null for a key that is present, which showed
+    // up as being asked for a passphrase just entered.
+    private val unlocked = ConcurrentHashMap<String, ByteArray>()
+    private val unlockedAt = ConcurrentHashMap<String, Long>()
 
     private val _run = MutableStateFlow(VaultRun())
     val run: StateFlow<VaultRun> = _run
 
-    /** Bumped whenever a vault opens or closes so the UI recomposes. */
-    var revision by mutableStateOf(0)
-        private set
+    private val revisionCounter = AtomicInteger(0)
+    private val _revision = MutableStateFlow(0)
+
+    /**
+     * Bumped whenever a vault opens or closes, so the UI recomposes.
+     *
+     * A flow rather than Compose state: these bumps come from the UI thread,
+     * from Dispatchers.Default and from the engine's worker pool, and Compose
+     * state is only safe to write from one of them. collectAsState does the
+     * hand-off properly.
+     */
+    val revision: StateFlow<Int> = _revision
+
+    private fun bumpRevision() {
+        _revision.value = revisionCounter.incrementAndGet()
+    }
 
     @Volatile
     private var cancelRequested = false
 
-    fun isUnlocked(root: File): Boolean {
-        expire()
-        return unlocked.containsKey(root.absolutePath)
-    }
+    /**
+     * Both of these are called from composable bodies, so neither may write.
+     * A key past its auto-lock window is reported as absent and swept on the
+     * next call to [expire], which runs off the composition path.
+     */
+    fun isUnlocked(root: File): Boolean = keyFor(root) != null
 
     fun keyFor(root: File): ByteArray? {
-        expire()
-        return unlocked[root.absolutePath]
+        val path = root.absolutePath
+        val key = unlocked[path] ?: return null
+        return if (isStale(path)) null else key
+    }
+
+    private fun isStale(path: String): Boolean {
+        val window = VaultPrefs.autoLock.millis
+        if (window <= 0L || window == Long.MAX_VALUE) return false
+        val at = unlockedAt[path] ?: return false
+        return System.currentTimeMillis() - at > window
     }
 
     suspend fun unlock(root: File, passphrase: CharArray): Boolean = withContext(Dispatchers.Default) {
@@ -78,10 +107,13 @@ object VaultSession {
             true
         }
 
+    /** Test seam: [remember] without deriving a key first. */
+    internal fun rememberForTest(root: File, key: ByteArray) = remember(root, key)
+
     private fun remember(root: File, key: ByteArray) {
         unlocked[root.absolutePath] = key
         unlockedAt[root.absolutePath] = System.currentTimeMillis()
-        revision++
+        bumpRevision()
     }
 
     fun lock(root: File) {
@@ -90,7 +122,7 @@ object VaultSession {
         VaultMedia.clearCache()
         VaultCrypto.wipe(unlocked.remove(root.absolutePath))
         unlockedAt.remove(root.absolutePath)
-        revision++
+        bumpRevision()
         VaultLog.info("locked ${VaultEngine.shortId(root.absolutePath)}")
     }
 
@@ -101,24 +133,26 @@ object VaultSession {
 
     fun lockAll() {
         VaultMedia.clearCache()
-        unlocked.values.forEach { VaultCrypto.wipe(it) }
-        unlocked.clear()
+        unlocked.keys.toList().forEach { VaultCrypto.wipe(unlocked.remove(it)) }
         unlockedAt.clear()
-        revision++
+        bumpRevision()
     }
 
+    /**
+     * Drops keys past the auto-lock window. Call it from somewhere that is
+     * allowed to have side effects — never from a composable.
+     */
+    fun expireNow() = expire()
+
     private fun expire() {
-        val window = VaultPrefs.autoLock.millis
-        if (window <= 0L || window == Long.MAX_VALUE) return
-        val now = System.currentTimeMillis()
-        val stale = unlockedAt.filterValues { now - it > window }.keys
+        val stale = unlockedAt.keys.filter { isStale(it) }
         if (stale.isEmpty()) return
         stale.forEach {
             VaultCrypto.wipe(unlocked.remove(it))
             unlockedAt.remove(it)
         }
         VaultMedia.clearCache()
-        revision++
+        bumpRevision()
     }
 
     // ── Running the engine ─────────────────────────────────────────────
@@ -166,7 +200,7 @@ object VaultSession {
             FileRepository.invalidate(root.absolutePath)
             if (!locking && summary.failed == 0 && !summary.cancelled) lock(root)
             _run.value = _run.value.copy(active = false, summary = summary)
-            revision++
+            bumpRevision()
             VaultService.stop(context)
         }
     }
@@ -179,8 +213,9 @@ object VaultSession {
     private fun disposeOriginal(original: File): Boolean = runCatching {
         if (!VaultPrefs.originalsToTrash) return@runCatching original.delete()
         val entry = FsEntry.from(original)
-        val failed = runBlocking { TrashManager.moveToTrash(listOf(entry)) }
-        failed == 0
+        // Quietly: the vault run has its own progress, and routing each photo
+        // through moveToTrash flashed the app-wide trash dialog once per file.
+        runBlocking { TrashManager.moveOneQuietly(entry) }
     }.getOrDefault(false)
 
     fun clearSummary() {

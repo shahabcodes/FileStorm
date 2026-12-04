@@ -115,10 +115,18 @@ object VaultEngine {
         val startedAt = System.currentTimeMillis()
 
         listener?.onProgress(VaultProgress(VaultPhase.RESUMING, startedAt = startedAt))
-        val recovered = VaultOperations.recover(journal, masterKey) { record, action ->
+        val recovered = VaultOperations.recover(
+            journal, masterKey,
+            dispose = { original -> options.removeOriginal(original) },
+        ) { record, action ->
             log?.invoke("resume: $action for ${shortId(record.source)}")
         }
         if (recovered > 0) log?.invoke("resumed $recovered interrupted file(s)")
+        // An interrupted run can leave a name claimed with nothing in it, and
+        // before any journal entry exists to describe it. Those would otherwise
+        // list as encrypted files forever.
+        val swept = folder.sweepEmptyClaims()
+        if (swept > 0) log?.invoke("cleared $swept empty slot(s) from an interrupted run")
 
         listener?.onProgress(VaultProgress(VaultPhase.SCANNING, startedAt = startedAt))
         val pending = folder.plaintextStragglers(options.includeHidden)
@@ -216,8 +224,11 @@ object VaultEngine {
 
                 if (outcome.ok) {
                     // Disposal is the caller's policy — delete, or move to
-                    // Trash. Either way it happens only after verification.
-                    if (options.removeOriginal(source)) {
+                    // Trash. Either way it happens only after verification, and
+                    // DONE is only written once it has actually happened: until
+                    // then the record stays at PLACED, which is what lets a
+                    // resumed run finish the job instead of skipping it.
+                    if (!source.exists() || options.removeOriginal(source)) {
                         journal.append(
                             VaultRecord(
                                 id = source.absolutePath.hashCode().toString(16) + "-" +
@@ -251,7 +262,16 @@ object VaultEngine {
 
         listener?.onProgress(VaultProgress(VaultPhase.CLEANING, startedAt = startedAt))
         removeEmptyFolders(folder)
-        if (!cancelled.get() && failed.get() == 0) journal.clear()
+        // Clearing the journal throws away the only record of work that is not
+        // finished. A file whose original could not be disposed of is still at
+        // PLACED, and dropping that record would leave the plaintext sitting in
+        // the vault for the next run to encrypt a second time.
+        val unfinished = journal.unfinished().size
+        if (!cancelled.get() && failed.get() == 0 && unfinished == 0) {
+            journal.clear()
+        } else if (unfinished > 0) {
+            log?.invoke("keeping the journal: $unfinished file(s) still to finish")
+        }
 
         listener?.onProgress(
             VaultProgress(
@@ -278,6 +298,10 @@ object VaultEngine {
     ): VaultSummary {
         val startedAt = System.currentTimeMillis()
         listener?.onProgress(VaultProgress(VaultPhase.SCANNING, startedAt = startedAt))
+        // Clear any empty slot an interrupted lock left behind, so a shard
+        // folder can actually be removed once everything is decrypted.
+        val swept = folder.sweepEmptyClaims()
+        if (swept > 0) log?.invoke("cleared $swept empty slot(s) from an interrupted run")
         val sealed = folder.sealedFiles()
         val totalBytes = sealed.sumOf { it.length() }
 
