@@ -11,8 +11,8 @@ android {
         applicationId = "com.shahaabapps.filestorm"
         minSdk = 26
         targetSdk = 36
-        versionCode = 83
-        versionName = "1.82"
+        versionCode = 84
+        versionName = "1.83"
     }
 
     // CI signs every build with the same keystore (from GitHub secrets) so updates
@@ -85,4 +85,7 @@ dependencies {
     // The vault's crypto core is deliberately free of Android APIs so it can be
     // proven on a desktop JVM before any of it is reachable from the app.
     testImplementation("junit:junit:4.13.2")
+    // android.jar's org.json is a stub that throws, so the trash tests — which
+    // read and write the trash index — need a real implementation on the JVM.
+    testImplementation("org.json:json:20240303")
 }

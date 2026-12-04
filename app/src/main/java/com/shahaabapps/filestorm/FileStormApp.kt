@@ -10,6 +10,7 @@ class FileStormApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        com.shahaabapps.filestorm.data.TrashManager.init(this)
         com.shahaabapps.filestorm.data.FolderStyles.init(this)
         com.shahaabapps.filestorm.data.jobs.JobStore.init(this)
         com.shahaabapps.filestorm.data.Favorites.init(this)
