@@ -1,5 +1,8 @@
 package com.shahaabapps.filestorm.data.jobs
 
+import com.shahaabapps.filestorm.data.archive.PART_SUFFIX
+import com.shahaabapps.filestorm.data.contentsEqual
+import com.shahaabapps.filestorm.data.endsEqual
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -165,7 +168,7 @@ object JobRunner {
                 phase = JobPhase.DONE,
                 finishedAt = System.currentTimeMillis(),
             )
-            JobStore.markRun(job.id, System.currentTimeMillis())
+            runCatching { JobStore.markRun(job.id, System.currentTimeMillis()) }
             return
         }
 
@@ -242,14 +245,29 @@ object JobRunner {
                     continue
                 }
 
-                // Incremental re-runs: identical file (name + size + mtime) already there → skip.
-                // Copies preserve mtime, so a genuine duplicate always matches all three;
-                // a mere size coincidence falls through to a safe renamed copy instead.
+                // Incremental re-runs: an identical file already there is skipped.
+                // Name, size and mtime only narrow the field — a copy preserves
+                // all three exactly, but so do two different photos from the same
+                // camera, and a restore from backup keeps the original mtime too.
+                // A move deletes the user's only copy on the strength of this, so
+                // there every byte is read; a copy merely declines to do work, so
+                // the cheap end check is enough. Either way a file that does not
+                // actually match falls through to a safely renamed copy below.
                 val existing = File(monthDir, snap.file.name)
-                if (existing.exists() && existing.length() == snap.size &&
+                val statsAgree = existing.exists() && existing.length() == snap.size &&
                     existing.lastModified() == snap.modified
-                ) {
-                    if (job.move) snap.file.delete()
+                val sameFile = statsAgree && runCatching {
+                    if (job.move) contentsEqual(existing, snap.file)
+                    else endsEqual(existing, snap.file)
+                }.getOrDefault(false)
+                if (sameFile) {
+                    // The copy at the destination is proven identical, so removing
+                    // the source loses nothing — but a delete that fails is a
+                    // failure, not a skip.
+                    if (job.move && !snap.file.delete()) {
+                        recordFailure(snap, "Already in place, but the source could not be removed")
+                        continue
+                    }
                     updateMonth(monthIndex) { it.copy(skippedFiles = it.skippedFiles + 1) }
                     _state.value = _state.value.copy(
                         skippedFiles = _state.value.skippedFiles + 1,
@@ -294,7 +312,7 @@ object JobRunner {
             speedBps = 0.0,
             currentFileName = "",
         )
-        JobStore.markRun(job.id, System.currentTimeMillis())
+        runCatching { JobStore.markRun(job.id, System.currentTimeMillis()) }
     }
 
     private fun uniqueTarget(dir: File, name: String): File {
@@ -310,22 +328,33 @@ object JobRunner {
         return target
     }
 
+    /**
+     * Writes beside the target and renames once the bytes are down, so a failure
+     * part-way through cannot leave a truncated file under the final name.
+     */
     private fun copyFile(src: File, dst: File, onDelta: (Long) -> Unit) {
-        FileInputStream(src).use { input ->
-            FileOutputStream(dst).use { output ->
-                val buffer = ByteArray(512 * 1024)
-                while (true) {
-                    if (cancelled) {
-                        dst.delete()
-                        error("Cancelled")
+        val part = File(dst.parentFile, dst.name + PART_SUFFIX)
+        try {
+            FileInputStream(src).use { input ->
+                FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(512 * 1024)
+                    while (true) {
+                        if (cancelled) error("Cancelled")
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        onDelta(read.toLong())
                     }
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    onDelta(read.toLong())
+                    output.fd.sync()
                 }
-                output.fd.sync()
             }
+        } catch (t: Throwable) {
+            part.delete()
+            throw t
+        }
+        if (!part.renameTo(dst)) {
+            part.delete()
+            error("Could not finish writing ${dst.name}")
         }
         dst.setLastModified(src.lastModified())
     }

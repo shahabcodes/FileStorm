@@ -52,6 +52,7 @@ import com.shahaabapps.filestorm.data.Prefs
 import com.shahaabapps.filestorm.transfer.TransferManager
 import com.shahaabapps.filestorm.transfer.TransferOp
 import com.shahaabapps.filestorm.transfer.TransferService
+import com.shahaabapps.filestorm.ui.components.FsInfoDialog
 import com.shahaabapps.filestorm.ui.components.SearchField
 import com.shahaabapps.filestorm.ui.components.RowSeparator
 import com.shahaabapps.filestorm.ui.components.pressScale
@@ -106,6 +107,7 @@ fun CategoryScreen(
     var selected by remember(kind) { mutableStateOf(setOf<String>()) }
     var showDateSheet by remember(kind) { mutableStateOf(false) }
     var showPicker by remember(kind) { mutableStateOf<TransferOp?>(null) }
+    var busyNotice by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember(kind) { mutableStateOf(false) }
     var infoTarget by remember(kind) { mutableStateOf<FsEntry?>(null) }
     var reloadKey by remember(kind) { mutableStateOf(0) }
@@ -446,6 +448,14 @@ fun CategoryScreen(
         )
     }
 
+    busyNotice?.let { text ->
+        FsInfoDialog(
+            title = "Nothing was transferred",
+            message = text,
+            onDismiss = { busyNotice = null },
+        )
+    }
+
     showPicker?.let { op ->
         FolderPickerSheet(
             title = if (op == TransferOp.MOVE) "Move ${selected.size} item(s) to" else "Copy ${selected.size} item(s) to",
@@ -453,10 +463,18 @@ fun CategoryScreen(
             onDismiss = { showPicker = null },
             onConfirm = { dest ->
                 showPicker = null
-                TransferManager.start(selectedEntries, dest, op)
-                TransferService.start(context)
-                exitSelection()
-                onOpenTransfer()
+                // The engine is process-wide and outlives this screen, so another
+                // transfer may already be running. Navigating regardless showed
+                // that one's progress climbing and left the user believing these
+                // files had been moved, when nothing had been touched.
+                if (TransferManager.start(selectedEntries, dest, op)) {
+                    TransferService.start(context)
+                    exitSelection()
+                    onOpenTransfer()
+                } else {
+                    busyNotice = "A transfer is already running. Wait for it to " +
+                        "finish and try again — nothing has been copied or moved."
+                }
             },
         )
     }

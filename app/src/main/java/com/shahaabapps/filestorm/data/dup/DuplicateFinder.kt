@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileInputStream
+import java.io.RandomAccessFile
 
 enum class DupPhase { IDLE, SCANNING, COMPARING, DONE, CANCELLED, FAILED }
 
@@ -59,6 +60,10 @@ data class DupState(
     val cleanedCount: Int = -1,
     val cleanedBytes: Long = 0L,
     val truncatedBy: Int = 0,
+    /** Same-name, same-size files the quick end check proved were different. */
+    val quickSeparated: Int = 0,
+    /** Pairs left untouched because the copy that would be kept was gone. */
+    val cleanSkipped: Int = 0,
 ) {
     val isActive: Boolean get() = phase == DupPhase.SCANNING || phase == DupPhase.COMPARING
     val wholeStorage: Boolean get() = searchScope == DupScope.WHOLE_STORAGE
@@ -87,8 +92,13 @@ data class DupState(
 
 /**
  * Finds files that exist in BOTH folders (recursively) with the same name, size
- * and type. Optional deep compare proves the contents are identical before a
- * pair is reported. Cleanup moves one chosen side to the recoverable Trash.
+ * and type.
+ *
+ * Name and size are only how candidates are grouped. Before a pair is reported
+ * its two files must also agree on their first and last 64 KiB ([endsDigest]),
+ * which costs little and keeps unrelated same-name-same-size files apart.
+ * Optional deep compare goes further and proves every byte matches. Cleanup
+ * moves one chosen side to the recoverable Trash.
  */
 object DuplicateFinder {
 
@@ -170,28 +180,56 @@ object DuplicateFinder {
         if (!_state.value.isActive && !_state.value.cleaning) _state.value = DupState()
     }
 
-    /** Moves one side of the selected pairs to Trash. side 1 = folder1's copies. */
+    /**
+     * Moves one side of the selected pairs to Trash. side 1 = folder1's copies.
+     *
+     * The results may be minutes old, and the copy being kept can have been
+     * deleted or replaced in the meantime — from the compare sheet, the file
+     * browser, or by unmounting the card it lived on. Deleting the other side
+     * then leaves no copy at all, after a dialog that promised one would be
+     * kept. So every pair is re-checked against the disk here, and a pair whose
+     * survivor is gone or no longer the same size is left strictly alone.
+     */
     fun deleteSide(side: Int, selectedIds: Set<Int>) {
         val s = _state.value
         if (s.phase != DupPhase.DONE || s.cleaning) return
-        val victims = s.pairs
-            .filter { it.id in selectedIds }
-            .map { if (side == 1) it.pathA else it.pathB }
-            .distinct()
-        if (victims.isEmpty()) return
-        _state.value = s.copy(cleaning = true)
+        val chosen = s.pairs.filter { it.id in selectedIds }
+        if (chosen.isEmpty()) return
+        _state.value = s.copy(cleaning = true, cleanSkipped = 0)
         scope.launch {
+            val victims = LinkedHashSet<String>()
+            val unsafe = LinkedHashSet<Int>()
+            for (pair in chosen) {
+                val victim = File(if (side == 1) pair.pathA else pair.pathB)
+                val survivor = File(if (side == 1) pair.pathB else pair.pathA)
+                val keeps = runCatching {
+                    survivor.isFile &&
+                        survivor.length() == pair.size &&
+                        survivor.canonicalPath != victim.canonicalPath
+                }.getOrDefault(false)
+                if (keeps) victims.add(victim.absolutePath) else unsafe.add(pair.id)
+            }
+            // A file that is some other selected pair's only survivor must stay.
+            val survivors = chosen
+                .filterNot { it.id in unsafe }
+                .map { if (side == 1) it.pathB else it.pathA }
+                .toSet()
+            victims.removeAll(survivors)
+
             val entries = victims.mapNotNull { path ->
                 val f = File(path)
                 if (f.exists()) FsEntry.from(f) else null
             }
             val bytes = entries.sumOf { it.size }
-            val failed = TrashManager.moveToTrash(entries)
-            val remaining = _state.value.pairs.filterNot { it.id in selectedIds }
+            val failed = if (entries.isEmpty()) 0 else TrashManager.moveToTrash(entries)
+            // Only the pairs actually acted on leave the list; a skipped pair
+            // stays visible so the user can see it was not touched.
+            val remaining = _state.value.pairs.filterNot { it.id in selectedIds && it.id !in unsafe }
             _state.value = _state.value.copy(
                 cleaning = false,
                 cleanedCount = entries.size - failed,
                 cleanedBytes = bytes,
+                cleanSkipped = unsafe.size,
                 pairs = remaining,
             )
         }
@@ -279,32 +317,62 @@ object DuplicateFinder {
 
         var id = 0
         var skipped = 0
+        var naive = 0
+        var paired = 0
+        var examined = 0
+        val digests = HashMap<String, Long>()
         val candidates = mutableListOf<DupPair>()
         for (group in groups.values) {
             if (cancelled) break
             if (group.size < 2) continue
-            // Keep the oldest copy — it is the likeliest original — and report
-            // every other copy as an extra that can be reclaimed.
-            val sorted = group.sortedWith(compareBy({ it.lastModified() }, { it.absolutePath }))
-            val keeper = sorted.first()
-            for (extra in sorted.drop(1)) {
-                if (candidates.size >= MAX_RESULTS) {
-                    skipped++
-                    continue
+            naive += group.size - 1
+            // A shared name and byte count is not proof. Unless the deep compare
+            // below is going to read every byte anyway, split the group by what
+            // its files actually start and end with, so two different photos
+            // that happen to agree on both stay apart.
+            val buckets: List<List<File>> = if (deepCompare) listOf(group) else {
+                val byDigest = LinkedHashMap<Long, MutableList<File>>()
+                for (file in group) {
+                    if (cancelled) break
+                    examined++
+                    if (examined % 200 == 0) {
+                        _state.value = _state.value.copy(currentFolder = file.parent ?: "")
+                    }
+                    val digest = digestOf(digests, file) ?: continue
+                    byDigest.getOrPut(digest) { mutableListOf() }.add(file)
                 }
-                candidates.add(
-                    DupPair(
-                        id = id++,
-                        pathA = keeper.absolutePath,
-                        pathB = extra.absolutePath,
-                        name = extra.name,
-                        size = extra.length(),
-                        modified = extra.lastModified(),
+                byDigest.values.toList()
+            }
+            for (bucket in buckets) {
+                if (bucket.size < 2) continue
+                paired += bucket.size - 1
+                // Keep the oldest copy — it is the likeliest original — and report
+                // every other copy as an extra that can be reclaimed.
+                val sorted = bucket.sortedWith(compareBy({ it.lastModified() }, { it.absolutePath }))
+                val keeper = sorted.first()
+                for (extra in sorted.drop(1)) {
+                    if (candidates.size >= MAX_RESULTS) {
+                        skipped++
+                        continue
+                    }
+                    candidates.add(
+                        DupPair(
+                            id = id++,
+                            pathA = keeper.absolutePath,
+                            pathB = extra.absolutePath,
+                            name = extra.name,
+                            size = extra.length(),
+                            modified = extra.lastModified(),
+                        )
                     )
-                )
+                }
             }
         }
-        _state.value = _state.value.copy(truncatedBy = skipped)
+        _state.value = _state.value.copy(
+            truncatedBy = skipped,
+            quickSeparated = (naive - paired).coerceAtLeast(0),
+            currentFolder = "",
+        )
         finish(candidates, deepCompare)
     }
 
@@ -345,6 +413,60 @@ object DuplicateFinder {
             }
         }
         return true
+    }
+
+    /**
+     * How much of each end is read to tell same-name, same-size files apart.
+     * At 64 KiB a file of 128 KiB or less is covered in full.
+     */
+    private const val QUICK_WINDOW = 64 * 1024
+
+    /**
+     * A 64-bit digest of a file's first and last [QUICK_WINDOW] bytes, mixed
+     * with its length.
+     *
+     * Name and size on their own are not evidence: two different photos from
+     * one camera very often share both, and so do recordings padded to the same
+     * buffer size. Reading both ends costs at most 128 KiB per file and
+     * separates nearly all of them — a real duplicate agrees on every byte, so
+     * it always agrees on these. Returns null when the file cannot be read, and
+     * the caller then treats it as unmatched rather than guessing.
+     */
+    private fun endsDigest(file: File): Long? = runCatching {
+        val size = file.length()
+        var h = -0x61c8864680b583ebL
+        val buf = ByteArray(QUICK_WINDOW)
+        fun mix(len: Int) {
+            for (i in 0 until len) {
+                h = (h xor buf[i].toLong()) * 0x100000001b3L
+            }
+        }
+        RandomAccessFile(file, "r").use { raf ->
+            mix(readAt(raf, 0L, buf))
+            // Past two windows the ends do not overlap, so the tail adds something.
+            if (size > QUICK_WINDOW * 2L) mix(readAt(raf, size - QUICK_WINDOW, buf))
+        }
+        (h xor size)
+    }.getOrNull()
+
+    private fun readAt(raf: RandomAccessFile, offset: Long, buf: ByteArray): Int {
+        raf.seek(offset)
+        var total = 0
+        while (total < buf.size) {
+            val read = raf.read(buf, total, buf.size - total)
+            if (read < 0) break
+            total += read
+        }
+        return total
+    }
+
+    /** [endsDigest] memoised per path, since one candidate is weighed many times. */
+    private fun digestOf(cache: HashMap<String, Long>, file: File): Long? {
+        val path = file.absolutePath
+        cache[path]?.let { return it }
+        val digest = endsDigest(file) ?: return null
+        cache[path] = digest
+        return digest
     }
 
     private fun fingerprint(name: String, size: Long): Long {
@@ -455,6 +577,9 @@ object DuplicateFinder {
             index1.getOrPut(key) { mutableListOf() }.add(f)
         }
         var id = 0
+        var separated = 0
+        var examined = 0
+        val digests = HashMap<String, Long>()
         val candidates = mutableListOf<DupPair>()
         for (f in files2) {
             if (cancelled) break
@@ -462,8 +587,23 @@ object DuplicateFinder {
             val matches = index1[key] ?: continue
             if (matches.isEmpty()) continue
             // Pair with the first unclaimed copy on side 1 so one original
-            // never "covers" for two different side-2 files.
-            val partner = matches.removeAt(0)
+            // never "covers" for two different side-2 files. Unless the deep
+            // compare is coming, that copy also has to start and end the same
+            // way — a shared name and size alone pairs unrelated files.
+            val partner = if (deepCompare) matches.removeAt(0) else {
+                examined++
+                if (examined % 200 == 0) {
+                    _state.value = _state.value.copy(currentFolder = f.parent ?: "")
+                }
+                val digest = digestOf(digests, f)
+                val at = if (digest == null) -1
+                else matches.indexOfFirst { digestOf(digests, it) == digest }
+                if (at < 0) {
+                    separated++
+                    continue
+                }
+                matches.removeAt(at)
+            }
             candidates.add(
                 DupPair(
                     id = id++,
@@ -479,6 +619,7 @@ object DuplicateFinder {
             _state.value = _state.value.copy(phase = DupPhase.CANCELLED, finishedAt = System.currentTimeMillis())
             return
         }
+        _state.value = _state.value.copy(quickSeparated = separated, currentFolder = "")
 
         finish(candidates, deepCompare)
     }

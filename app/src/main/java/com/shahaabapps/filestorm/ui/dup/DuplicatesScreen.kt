@@ -240,6 +240,7 @@ fun DuplicatesScreen(onBack: () -> Unit) {
         DupCompareSheet(
             pair = pair,
             deepCompared = s.deepCompare,
+            canDeleteCopy1 = !s.wholeStorage,
             onDismiss = { comparePair = null },
             onDeleteSide = { side ->
                 comparePair = null
@@ -283,14 +284,16 @@ fun DuplicatesScreen(onBack: () -> Unit) {
                             "folder stay untouched."
                     )
                 }
-                // Without a deep compare these were matched on name, type and
-                // size alone, so two unrelated files of the same size pair up.
-                // The setup screen says so; at the point of deleting, say it again.
+                // Matching now also requires the first and last 64 KiB of each
+                // file to agree, which rules out most look-alikes cheaply. Only a
+                // deep compare reads every byte, so say which one applies here.
                 if (!s.deepCompare) {
+                    appendLine()
+                    appendLine()
                     append(
-                        "\n\nThese were matched by name and size only — their contents " +
-                            "were not compared, so files that merely look alike can be " +
-                            "included. Run the scan again with \"Deep compare\" on to be certain."
+                        "These were matched by name, size and the first and last 64 KiB " +
+                            "of each file, not every byte. Run the scan again with deep " +
+                            "compare on to be certain."
                     )
                 }
             },
@@ -387,7 +390,8 @@ private fun SetupView(
                 Column(Modifier.weight(1f)) {
                     Text("Deep compare", style = MaterialTheme.typography.bodyLarge, color = fsColors.label)
                     Text(
-                        "Also compare file contents byte-for-byte. Slower, but 100% certain.",
+                        "Off, files are matched on name, size and their first and last 64 KiB. " +
+                            "On, every byte is read. Slower, but certain.",
                         style = MaterialTheme.typography.bodySmall,
                         color = fsColors.secondaryLabel,
                     )
@@ -449,8 +453,9 @@ private fun SetupView(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "Files match when their name, type and size are identical. Nested folders are always " +
-                "searched; File Storm's own trash is never touched." +
+            "Files are grouped by name, type and size, then compared with each other " +
+                "before anything is reported. Nested folders are always searched; " +
+                "File Storm's own trash is never touched." +
                 if (wholeStorage) {
                     " App-private Android/data and Android/obb are skipped because Android " +
                         "blocks them, but Android/media — where WhatsApp and similar apps store " +
@@ -563,13 +568,22 @@ private fun ResultsView(
                                     if (s.pairs.isNotEmpty()) {
                                         Text(
                                             "Up to ${Formatters.bytes(s.wastedBytes)} reclaimable" +
-                                                (if (s.deepCompare) " · contents verified" else "") +
+                                                (if (s.deepCompare) " · every byte verified" else " · ends verified") +
                                                 (if (s.includeHidden) " · hidden included" else ""),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = fsColors.secondaryLabel,
                                         )
                                     }
                                 }
+                            }
+                            if (s.quickSeparated > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "${s.quickSeparated} file(s) shared a name and size with " +
+                                        "another but held different data, so they were left out.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fsColors.secondaryLabel,
+                                )
                             }
                             if (s.truncatedBy > 0) {
                                 Spacer(Modifier.height(8.dp))
@@ -587,6 +601,16 @@ private fun ResultsView(
                                     "${s.cleanedCount} file(s) (${Formatters.bytes(s.cleanedBytes)}) moved to Trash",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = fsColors.green,
+                                )
+                            }
+                            if (s.cleanSkipped > 0) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "${s.cleanSkipped} left alone — the copy that would have " +
+                                        "been kept is no longer there, so nothing was deleted " +
+                                        "for those.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = fsColors.orange,
                                 )
                             }
                         }

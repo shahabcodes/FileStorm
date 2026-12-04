@@ -70,6 +70,7 @@ import java.io.File
 fun DupCompareSheet(
     pair: DupPair,
     deepCompared: Boolean,
+    canDeleteCopy1: Boolean,
     onDismiss: () -> Unit,
     onDeleteSide: (Int) -> Unit,
 ) {
@@ -123,7 +124,7 @@ fun DupCompareSheet(
                     Spacer(Modifier.width(10.dp))
                     Text(
                         if (deepCompared) "Contents verified identical, byte for byte"
-                        else "Name, type and size match (contents not compared)",
+                        else "Name, size and both ends match (middle not read)",
                         style = MaterialTheme.typography.bodySmall,
                         color = fsColors.label,
                     )
@@ -138,7 +139,11 @@ fun DupCompareSheet(
                     fallbackSize = pair.size,
                     name = pair.name,
                     onOpen = { openFile(context, FsEntry.from(fileA)) },
-                    onDelete = { confirmSide = 1 },
+                    // In a whole-storage sweep Copy 1 is the group keeper and a
+                    // group can hold three or more copies, so offering to delete it
+                    // here is one of the ways a user ends up with none. Two-folder
+                    // mode has exactly two copies, and either may go.
+                    onDelete = if (canDeleteCopy1) ({ confirmSide = 1 }) else null,
                     modifier = Modifier.weight(1f),
                 )
                 CopyColumn(
@@ -174,8 +179,9 @@ fun DupCompareSheet(
                     appendLine()
                     appendLine()
                     append(
-                        "These were matched by name, type and size only — their " +
-                            "contents were not compared, so they may not be identical."
+                        "These were matched by name, size and the first and last " +
+                            "64 KiB of each file. The middle was not read, so they " +
+                            "may still differ."
                     )
                 }
             },
@@ -199,7 +205,8 @@ private fun CopyColumn(
     fallbackSize: Long,
     name: String,
     onOpen: () -> Unit,
-    onDelete: () -> Unit,
+    /** null where deleting this side is not offered, and Open fills the row. */
+    onDelete: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val exists = file.exists()
@@ -277,14 +284,19 @@ private fun CopyColumn(
             RowSeparator(startIndent = 0.dp)
             Row(Modifier.fillMaxWidth()) {
                 SmallAction("Open", Icons.Rounded.OpenInNew, fsColors.accent, exists, onOpen, Modifier.weight(1f))
-                // A separator, so Open and Delete are not one continuous strip.
-                Box(
-                    Modifier
-                        .width(1.dp)
-                        .height(48.dp)
-                        .background(fsColors.separator),
-                )
-                SmallAction("Delete", Icons.Rounded.Delete, fsColors.red, exists, onDelete, Modifier.weight(1f))
+                if (onDelete != null) {
+                    // A separator, so Open and Delete are not one continuous strip.
+                    Box(
+                        Modifier
+                            .width(1.dp)
+                            .height(48.dp)
+                            .background(fsColors.separator),
+                    )
+                    SmallAction(
+                        "Delete", Icons.Rounded.Delete, fsColors.red, exists, onDelete,
+                        Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

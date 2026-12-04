@@ -1,6 +1,7 @@
 package com.shahaabapps.filestorm.transfer
 
 import com.shahaabapps.filestorm.data.FsEntry
+import com.shahaabapps.filestorm.data.archive.PART_SUFFIX
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,8 +68,15 @@ object TransferManager {
     @Volatile
     private var cancelled = false
 
-    fun start(entries: List<FsEntry>, destination: String, op: TransferOp) {
-        if (_state.value.isActive) return
+    /**
+      * Returns false when a transfer is already running and this one did not
+      * start. The engine is process-wide and outlives any screen, so the caller
+      * has to check: it used to clear the selection and open the transfer screen
+      * regardless, which showed the other transfer's progress climbing and left
+      * the user believing their own files had been moved.
+      */
+    fun start(entries: List<FsEntry>, destination: String, op: TransferOp): Boolean {
+        if (_state.value.isActive) return false
         cancelled = false
         val items = entries.map {
             TransferItem(
@@ -86,6 +94,7 @@ object TransferManager {
             startedAt = System.currentTimeMillis(),
         )
         runningJob = scope.launch { run() }
+        return true
     }
 
     fun cancel() {
@@ -193,6 +202,11 @@ object TransferManager {
         transform: (TransferItem) -> TransferItem,
     ): List<TransferItem> = items.toMutableList().also { it[index] = transform(it[index]) }
 
+    /**
+     * Best-effort total for the progress bar. An unreadable subfolder is skipped
+     * here rather than thrown, because the copy itself refuses it later — this
+     * number only drives a percentage.
+     */
     private fun directorySize(dir: File): Long {
         var total = 0L
         val queue = ArrayDeque<File>()
@@ -225,26 +239,44 @@ object TransferManager {
         if (cancelled) error("Cancelled")
         if (src.isDirectory) {
             if (!dst.exists() && !dst.mkdirs()) error("Could not create folder ${dst.name}")
-            src.listFiles()?.forEach { child ->
+            // listFiles() returns null on an I/O error, a vanished mount or a
+            // permission failure — not the same as an empty directory, which
+            // returns an empty array. Treating them alike reported the item DONE
+            // and a MOVE then deleted a subtree that had never been copied, so
+            // an unreadable folder has to fail its item instead.
+            val children = src.listFiles() ?: error("Could not read folder ${src.name}")
+            for (child in children) {
                 copyRecursive(child, File(dst, child.name), onDelta)
             }
         } else {
             dst.parentFile?.let { if (!it.exists()) it.mkdirs() }
-            FileInputStream(src).use { input ->
-                FileOutputStream(dst).use { output ->
-                    val buffer = ByteArray(512 * 1024)
-                    while (true) {
-                        if (cancelled) {
-                            dst.delete()
-                            error("Cancelled")
+            // Write beside the target and rename once the bytes are safely down.
+            // A failure part-way through — no space left, card pulled, read error
+            // on the source — used to leave a truncated file under the final
+            // name, looking like the real thing and holding the very space that
+            // ran out, with a retry saving "name (1).ext" next to it.
+            val part = File(dst.parentFile, dst.name + PART_SUFFIX)
+            try {
+                FileInputStream(src).use { input ->
+                    FileOutputStream(part).use { output ->
+                        val buffer = ByteArray(512 * 1024)
+                        while (true) {
+                            if (cancelled) error("Cancelled")
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            onDelta(read.toLong())
                         }
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        output.write(buffer, 0, read)
-                        onDelta(read.toLong())
+                        output.fd.sync()
                     }
-                    output.fd.sync()
                 }
+            } catch (t: Throwable) {
+                part.delete()
+                throw t
+            }
+            if (!part.renameTo(dst)) {
+                part.delete()
+                error("Could not finish writing ${dst.name}")
             }
             dst.setLastModified(src.lastModified())
         }

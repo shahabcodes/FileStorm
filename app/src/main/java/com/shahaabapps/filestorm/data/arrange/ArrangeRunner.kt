@@ -2,6 +2,8 @@ package com.shahaabapps.filestorm.data.arrange
 
 import com.shahaabapps.filestorm.data.FileKind
 import com.shahaabapps.filestorm.data.FsEntry
+import com.shahaabapps.filestorm.data.archive.PART_SUFFIX
+import com.shahaabapps.filestorm.data.contentsEqual
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -290,11 +292,24 @@ object ArrangeRunner {
                     _state.value = _state.value.copy(failedFiles = _state.value.failedFiles + 1)
                     continue
                 }
+                // Name, size and mtime agreeing is not proof, and in FLATTEN
+                // mode "existing" is very often a file this same loop moved into
+                // the root moments ago out of a different subfolder: renameTo
+                // keeps the mtime exactly, so two unrelated clips of the same
+                // name and buffer-aligned size match on all three. This branch
+                // deletes the user's only copy, so the bytes have to be read.
+                // Anything that does not match falls through to uniqueTarget
+                // below, which is what saves it as "clip (1).mp4".
                 val existing = File(monthDir, file.name)
-                if (existing.exists() && existing.length() == size &&
-                    existing.lastModified() == file.lastModified()
-                ) {
-                    file.delete()
+                val sameFile = existing.exists() && existing.length() == size &&
+                    existing.lastModified() == file.lastModified() &&
+                    runCatching { contentsEqual(existing, file) }.getOrDefault(false)
+                if (sameFile) {
+                    if (!file.delete()) {
+                        _state.value = _state.value.copy(failedFiles = _state.value.failedFiles + 1)
+                        errors.add("${file.name}: already in place, but the source could not be removed")
+                        continue
+                    }
                     _state.value = _state.value.copy(
                         skippedFiles = _state.value.skippedFiles + 1,
                         bytesDone = _state.value.bytesDone + size,
@@ -431,21 +446,32 @@ object ArrangeRunner {
         return target
     }
 
+    /**
+     * Writes beside the target and renames once the bytes are down, so a failure
+     * part-way through cannot leave a truncated file under the final name.
+     */
     private fun copyFile(src: File, dst: File) {
-        FileInputStream(src).use { input ->
-            FileOutputStream(dst).use { output ->
-                val buffer = ByteArray(512 * 1024)
-                while (true) {
-                    if (cancelled) {
-                        dst.delete()
-                        error("Cancelled")
+        val part = File(dst.parentFile, dst.name + PART_SUFFIX)
+        try {
+            FileInputStream(src).use { input ->
+                FileOutputStream(part).use { output ->
+                    val buffer = ByteArray(512 * 1024)
+                    while (true) {
+                        if (cancelled) error("Cancelled")
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
                     }
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
+                    output.fd.sync()
                 }
-                output.fd.sync()
             }
+        } catch (t: Throwable) {
+            part.delete()
+            throw t
+        }
+        if (!part.renameTo(dst)) {
+            part.delete()
+            error("Could not finish writing ${dst.name}")
         }
         dst.setLastModified(src.lastModified())
     }
