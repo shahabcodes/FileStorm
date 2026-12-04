@@ -1,5 +1,6 @@
 package com.shahaabapps.filestorm.ui.browser
 
+import com.shahaabapps.filestorm.ui.audio.MiniPlayerBar
 import android.os.Build
 import android.os.FileObserver
 import androidx.activity.compose.BackHandler
@@ -849,7 +850,10 @@ fun BrowserScreen(
                     selected = selected,
                     // The reel is edge to edge; every other view is inset.
                     contentPadding = if (immersive) PaddingValues(0.dp)
-                    else PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+                    else PaddingValues(
+                        start = 16.dp, end = 16.dp,
+                        bottom = 120.dp + MiniPlayerBar.height,
+                    ),
                     viewMode = viewMode,
                     onExitReel = {
                         com.shahaabapps.filestorm.data.FolderViews.setView(path, modeBeforeReel)
@@ -917,7 +921,10 @@ fun BrowserScreen(
                 visible = selectionMode,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    // Sit above the mini player rather than under it.
+                    .padding(bottom = MiniPlayerBar.height),
             ) {
                 Column {
                     if (selected.isNotEmpty()) {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.PlayCircleFilled
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,7 +32,10 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +53,7 @@ import com.shahaabapps.filestorm.data.FsEntry
 import com.shahaabapps.filestorm.data.dup.DupPair
 import com.shahaabapps.filestorm.ui.browser.openFile
 import com.shahaabapps.filestorm.ui.components.FileIconView
+import com.shahaabapps.filestorm.ui.components.FsDialog
 import com.shahaabapps.filestorm.ui.components.GroupedCard
 import com.shahaabapps.filestorm.ui.components.RowSeparator
 import com.shahaabapps.filestorm.ui.components.pressScale
@@ -72,6 +77,11 @@ fun DupCompareSheet(
     val context = LocalContext.current
     val fileA = remember(pair.pathA) { File(pair.pathA) }
     val fileB = remember(pair.pathB) { File(pair.pathB) }
+    // 0 = nothing pending. The two action buttons sit side by side, undivided
+    // and about 80dp wide, so a thumb aimed at Open landed on Delete and the
+    // copy was gone on the first tap with nothing saying which one went. The
+    // results list already confirms; this was the one unguarded path.
+    var confirmSide by remember(pair.pathA, pair.pathB) { mutableStateOf(0) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -128,7 +138,7 @@ fun DupCompareSheet(
                     fallbackSize = pair.size,
                     name = pair.name,
                     onOpen = { openFile(context, FsEntry.from(fileA)) },
-                    onDelete = { onDeleteSide(1) },
+                    onDelete = { confirmSide = 1 },
                     modifier = Modifier.weight(1f),
                 )
                 CopyColumn(
@@ -137,11 +147,48 @@ fun DupCompareSheet(
                     fallbackSize = pair.size,
                     name = pair.name,
                     onOpen = { openFile(context, FsEntry.from(fileB)) },
-                    onDelete = { onDeleteSide(2) },
+                    onDelete = { confirmSide = 2 },
                     modifier = Modifier.weight(1f),
                 )
             }
         }
+    }
+
+    if (confirmSide != 0) {
+        val target = if (confirmSide == 1) fileA else fileB
+        val folder = (target.parent ?: "").replace(FileRepository.rootPath, "Internal storage")
+        FsDialog(
+            title = "Move this copy to Trash?",
+            message = buildString {
+                append("Copy ")
+                append(confirmSide)
+                append(" of ")
+                append(pair.name)
+                append(", in ")
+                append(folder)
+                appendLine(".")
+                appendLine()
+                append(Formatters.bytes(if (target.exists()) target.length() else pair.size))
+                append(" goes to the Trash, where you can restore it until you empty it.")
+                if (!deepCompared) {
+                    appendLine()
+                    appendLine()
+                    append(
+                        "These were matched by name, type and size only — their " +
+                            "contents were not compared, so they may not be identical."
+                    )
+                }
+            },
+            icon = Icons.Rounded.DeleteOutline,
+            destructive = true,
+            confirmText = "Move to Trash",
+            onDismiss = { confirmSide = 0 },
+            onConfirm = {
+                val side = confirmSide
+                confirmSide = 0
+                onDeleteSide(side)
+            },
+        )
     }
 }
 
@@ -230,6 +277,13 @@ private fun CopyColumn(
             RowSeparator(startIndent = 0.dp)
             Row(Modifier.fillMaxWidth()) {
                 SmallAction("Open", Icons.Rounded.OpenInNew, fsColors.accent, exists, onOpen, Modifier.weight(1f))
+                // A separator, so Open and Delete are not one continuous strip.
+                Box(
+                    Modifier
+                        .width(1.dp)
+                        .height(48.dp)
+                        .background(fsColors.separator),
+                )
                 SmallAction("Delete", Icons.Rounded.Delete, fsColors.red, exists, onDelete, Modifier.weight(1f))
             }
         }

@@ -10,13 +10,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -83,19 +88,34 @@ fun FsDialog(
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
-            dismissOnBackPress = dismissOnTapOutside,
+            // Back is not the same gesture as tapping outside. Tying them
+            // together meant a dialog that opted out of tap-to-dismiss killed
+            // Back as well, leaving no way out of a modal at all.
+            dismissOnBackPress = true,
             dismissOnClickOutside = dismissOnTapOutside,
             usePlatformDefaultWidth = false,
         ),
     ) {
         Box(
-            Modifier.fillMaxWidth().padding(horizontal = 28.dp),
+            Modifier
+                // usePlatformDefaultWidth = false hands the dialog the whole
+                // window, so it has to inset itself. Without this the card was
+                // free to run past the bottom of the screen and the Cancel
+                // button ended up under the navigation bar.
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 Modifier
                     .widthIn(max = 400.dp)
                     .fillMaxWidth()
+                    // Bound the card and scroll the text inside it. With no
+                    // height limit a long message pushed the buttons off the
+                    // bottom of the screen, leaving a modal that said what was
+                    // about to be deleted with no way to accept or cancel.
+                    .heightIn(max = 560.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
@@ -106,6 +126,14 @@ fun FsDialog(
                     .padding(horizontal = 24.dp, vertical = 26.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                // fill = false so the card still hugs a short dialog; the
+                // buttons below stay outside the scroll and are always reachable.
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
                 if (icon != null) {
                     Box(
                         Modifier
@@ -145,6 +173,8 @@ fun FsDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         content = content,
                     )
+                }
+
                 }
 
                 Spacer(Modifier.height(24.dp))

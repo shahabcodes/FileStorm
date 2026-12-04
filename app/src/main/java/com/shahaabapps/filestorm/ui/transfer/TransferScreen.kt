@@ -241,9 +241,23 @@ fun TransferScreen(onBack: () -> Unit) {
             }
             item {
                 GroupedCard {
-                    job.items.forEachIndexed { index, item ->
+                    // Everything inside one lazy item composes at once, so a
+                    // whole-folder transfer used to build 40,000 rows and queue
+                    // 40,000 thumbnail loads in a single frame: a blank screen,
+                    // an ANR, and no way to reach Cancel. Capped the same way
+                    // JobProgressScreen and VerifyScreen cap their lists.
+                    val shown = job.items.take(200)
+                    shown.forEachIndexed { index, item ->
                         TransferItemRow(item)
-                        if (index != job.items.lastIndex) RowSeparator(startIndent = 64.dp)
+                        if (index != shown.lastIndex) RowSeparator(startIndent = 64.dp)
+                    }
+                    if (job.items.size > shown.size) {
+                        Text(
+                            "…and ${job.items.size - shown.size} more",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = fsColors.secondaryLabel,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
                     }
                 }
             }

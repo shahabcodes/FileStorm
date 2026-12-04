@@ -209,7 +209,15 @@ fun TrashScreen(onBack: () -> Unit) {
                         start = 16.dp, end = 16.dp, bottom = 120.dp
                     ),
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.trashName }) { index, item ->
+                    // trashName is only unique per millisecond; two rows sharing one
+                    // threw "Key was already used" on first composition and kept
+                    // throwing, and Empty Trash lives on the screen that crashed.
+                    // trashPath is unique per file, and the index prefix makes a
+                    // repeat impossible even for a legacy row with no path.
+                    itemsIndexed(
+                        items,
+                        key = { index, item -> "$index:${item.trashPath.ifEmpty { item.trashName }}" },
+                    ) { index, item ->
                         val shape = when {
                             items.size == 1 -> RoundedCornerShape(16.dp)
                             index == 0 -> RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)

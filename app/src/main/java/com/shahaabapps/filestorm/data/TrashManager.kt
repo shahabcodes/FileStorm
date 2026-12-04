@@ -496,8 +496,12 @@ object TrashManager {
                 changed = true
             }
         }
-        if (changed) writeIndex(index)
-        return index
+        // Two rows can never point at one file. Nothing here writes such a
+        // pair any more, but an index from an older version can hold one, and
+        // downstream that was a permanent crash on the Trash screen (b24).
+        val unique = index.distinctBy { it.trashFile().absolutePath }
+        if (changed || unique.size != index.size) writeIndex(unique)
+        return unique
     }
 
     private fun readSidecar(f: File): TrashItem? =

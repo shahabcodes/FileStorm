@@ -1,5 +1,8 @@
 package com.shahaabapps.filestorm.ui.audio
 
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -128,6 +131,21 @@ private fun ArtworkOrGlyph(path: String?, corner: androidx.compose.ui.unit.Dp) {
 }
 
 /**
+ * How much room the mini player is taking at the bottom of the window, or 0.dp
+ * when nothing is playing.
+ *
+ * The bar is drawn over every destination, so anything a screen puts at
+ * BottomCenter has to step around it. The browser's selection action bar did
+ * not: the bar covered it, so Copy, Move, Zip, Share and Delete were all
+ * unreachable while a track was loaded, and a tap in that strip expanded the
+ * player instead of doing what it looked like it would do.
+ */
+object MiniPlayerBar {
+    var height by mutableStateOf(0.dp)
+        internal set
+}
+
+/**
  * A slim bar above the navigation bar whenever something is loaded, so playback
  * is always reachable without going back to the file that started it. Swiping
  * it sideways skips, tapping opens the full player.
@@ -135,13 +153,26 @@ private fun ArtworkOrGlyph(path: String?, corner: androidx.compose.ui.unit.Dp) {
 @Composable
 fun BoxScope.MiniPlayer(onExpand: () -> Unit) {
     val state by AudioPlayer.state.collectAsState()
-    val track = state.current ?: return
+    val track = state.current
+    if (track == null) {
+        // SideEffect, not a bare assignment: writing state straight from
+        // composition is what sends Compose round in circles.
+        SideEffect { MiniPlayerBar.height = 0.dp }
+        return
+    }
     val progress by animateFloatAsState(state.progress, tween(300), label = "mini")
+    val density = LocalDensity.current
+    // Covers every reason the bar stops being drawn — the viewer opening, the
+    // full player, picture-in-picture — not just playback ending.
+    DisposableEffect(Unit) { onDispose { MiniPlayerBar.height = 0.dp } }
 
     Column(
         Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
+            .onSizeChanged {
+                MiniPlayerBar.height = with(density) { it.height.toDp() }
+            }
             .background(fsColors.cardSecondary)
             .navigationBarsPadding(),
     ) {

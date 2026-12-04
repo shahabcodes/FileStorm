@@ -314,7 +314,9 @@ fun CategoryScreen(
                         androidx.compose.foundation.layout.PaddingValues(0.dp)
                     } else {
                         androidx.compose.foundation.layout.PaddingValues(
-                            start = 16.dp, end = 16.dp, bottom = 120.dp
+                            start = 16.dp, end = 16.dp,
+                            bottom = 120.dp +
+                                com.shahaabapps.filestorm.ui.audio.MiniPlayerBar.height,
                         )
                     },
                     viewMode = viewMode,
@@ -371,7 +373,10 @@ fun CategoryScreen(
                 visible = selectionMode,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    // Sit above the mini player rather than under it.
+                    .padding(bottom = com.shahaabapps.filestorm.ui.audio.MiniPlayerBar.height),
             ) {
                 Column {
                     if (selected.size == 1) {

@@ -338,7 +338,11 @@ object ArchiveManager {
                                 bytesDone, totals.second, startedAt,
                             )
                         )
-                        FileOutputStream(outFile).use { output ->
+                        // Same rule as ArchiveReader: never truncate a file
+                        // that is already there, and never leave a partial one.
+                        val dest = uniqueExtractTarget(outFile)
+                        val part = File(dest.parentFile, dest.name + PART_SUFFIX)
+                        FileOutputStream(part).use { output ->
                             while (true) {
                                 if (cancelled) error("Cancelled")
                                 val read = zis.read(buffer)
@@ -353,7 +357,11 @@ object ArchiveManager {
                                 )
                             }
                         }
-                        if (entry.time > 0) outFile.setLastModified(entry.time)
+                        if (!part.renameTo(dest)) {
+                            part.delete()
+                            error("Could not finish writing ${dest.name}")
+                        }
+                        if (entry.time > 0) dest.setLastModified(entry.time)
                         doneFiles++
                     }
                     zis.closeEntry()
