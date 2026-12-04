@@ -3,6 +3,8 @@ package com.shahaabapps.filestorm.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,9 +53,13 @@ fun LockScreen(onRequestUnlock: () -> Unit) {
                 indication = null,
             ) {}
             .systemBarsPadding()
-            .padding(horizontal = 32.dp),
+            // Centred while there is room, scrollable when there is not, so a
+            // short window cannot cut off the Unlock button and strand the user
+            // in a locked app. See PermissionScreen, which has the same shape.
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterVertically),
     ) {
         Box(
             Modifier

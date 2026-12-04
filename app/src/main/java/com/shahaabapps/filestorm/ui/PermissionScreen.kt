@@ -1,6 +1,8 @@
 package com.shahaabapps.filestorm.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,9 +39,14 @@ fun PermissionScreen(onGrantClick: () -> Unit) {
             // Fill the whole window, then inset only the content.
             .background(fsColors.groupedBackground)
             .systemBarsPadding()
-            .padding(horizontal = 32.dp),
+            // Centred while there is room, scrollable when there is not. Without
+            // this a short window — split screen, a cover display — split the
+            // overflow top and bottom and cut off the grant button, and since
+            // the whole app is gated behind it there was no other way in.
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterVertically),
     ) {
         Box(
             Modifier

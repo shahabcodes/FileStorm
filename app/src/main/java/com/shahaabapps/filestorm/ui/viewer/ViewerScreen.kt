@@ -33,6 +33,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Delete
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import com.shahaabapps.filestorm.ui.components.FsDialog
+import com.shahaabapps.filestorm.ui.components.FsSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -82,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import com.shahaabapps.filestorm.data.FileKind
 import com.shahaabapps.filestorm.data.FileRepository
@@ -381,6 +384,13 @@ private fun ImagePage(file: File, onToggleChrome: () -> Unit) {
             },
         contentAlignment = Alignment.Center,
     ) {
+        // Coil draws nothing when a decode fails, and the page behind is black,
+        // so a broken file used to be indistinguishable from one still loading
+        // — or from the app having given up. Follow the load and say which.
+        var loadState by remember(file) {
+            mutableStateOf<AsyncImagePainter.State?>(null)
+        }
+
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(file)
@@ -388,6 +398,7 @@ private fun ImagePage(file: File, onToggleChrome: () -> Unit) {
                 .build(),
             contentDescription = file.name,
             contentScale = ContentScale.Fit,
+            onState = { loadState = it },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(
@@ -397,6 +408,28 @@ private fun ImagePage(file: File, onToggleChrome: () -> Unit) {
                     translationY = offsetY,
                 ),
         )
+
+        when (loadState) {
+            is AsyncImagePainter.State.Loading -> FsSpinner(size = 36.dp, strokeWidth = 3.dp)
+            is AsyncImagePainter.State.Error -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(
+                    Icons.Rounded.BrokenImage,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.size(44.dp),
+                )
+                Spacer(Modifier.size(10.dp))
+                Text(
+                    if (file.length() == 0L) "This file is empty."
+                    else "This image could not be opened.",
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            else -> Unit
+        }
     }
 }
 

@@ -278,6 +278,14 @@ object ArchiveManager {
         destination: File,
         onProgress: (Progress) -> Unit,
     ): Outcome = withContext(Dispatchers.IO) {
+        // This path only speaks ZIP, but the Extract menu is gated on
+        // ArchiveReader.isSupported, which also accepts tar, tgz and gz. Read
+        // as a zip, a tar yields no first entry, so the loop below used to end
+        // immediately and report success with nothing unpacked. Hand anything
+        // that is not a zip to the reader that can actually read it.
+        if (ArchiveFormat.ZIP != ArchiveReader.formatOf(archive)) {
+            return@withContext ArchiveReader.extract(archive, destination, null, onProgress)
+        }
         cancelled = false
         val startedAt = System.currentTimeMillis()
 
@@ -302,6 +310,7 @@ object ArchiveManager {
         }
 
         var doneFiles = 0
+        var doneDirs = 0
         var bytesDone = 0L
         val destRoot = destination.canonicalPath
 
@@ -320,7 +329,7 @@ object ArchiveManager {
                         continue
                     }
                     if (entry.isDirectory) {
-                        outFile.mkdirs()
+                        if (outFile.mkdirs()) doneDirs++
                     } else {
                         outFile.parentFile?.mkdirs()
                         onProgress(
@@ -358,6 +367,15 @@ object ArchiveManager {
             return@withContext Outcome(
                 false, doneFiles, bytesDone, destination.absolutePath,
                 result.exceptionOrNull()?.message ?: "Could not extract the archive",
+            )
+        }
+        // An extraction that produced nothing at all is a failure, whatever the
+        // stream did or did not throw. Saying "Extracted - 0 file(s)" under a
+        // success tick invites the user to delete an archive that is still packed.
+        if (doneFiles == 0 && doneDirs == 0) {
+            return@withContext Outcome(
+                false, 0, bytesDone, destination.absolutePath,
+                "Nothing was extracted from this archive",
             )
         }
         Outcome(true, doneFiles, bytesDone, destination.absolutePath)

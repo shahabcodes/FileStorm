@@ -88,7 +88,10 @@ fun DuplicatesScreen(onBack: () -> Unit) {
     var hidden by remember { mutableStateOf(true) }
     var picking by remember { mutableStateOf(0) } // 0 none, 1 folder1, 2 folder2
     var wholeStorage by remember { mutableStateOf(false) }
-    var selected by remember(s.pairs) { mutableStateOf(s.pairs.map { it.id }.toSet()) }
+    // Nothing is chosen until the user chooses it. Seeding this with every pair
+    // put a live "Delete Extra Copies" two taps from a sweep the user had not
+    // yet looked at; "Select All" is right there for anyone who does want it.
+    var selected by remember(s.pairs) { mutableStateOf(emptySet<Int>()) }
     var confirmSide by remember { mutableStateOf(0) }
     var comparePair by remember { mutableStateOf<com.shahaabapps.filestorm.data.dup.DupPair?>(null) }
     var sort by remember { mutableStateOf(DupSort.SIZE) }
@@ -266,13 +269,30 @@ fun DuplicatesScreen(onBack: () -> Unit) {
         FsDialog(
             title = if (s.wholeStorage) "Delete $count extra copy(s)?"
             else "Delete from \"$folderName\"?",
-            message = if (s.wholeStorage) {
-                "$count file(s) (${Formatters.bytes(bytes)}) will be moved to the Trash. " +
-                    "One copy of every file is always kept, and nothing leaves the " +
-                    "Trash until you empty it."
-            } else {
-                "$count duplicate file(s) (${Formatters.bytes(bytes)}) will be moved from " +
-                    "\"$folderName\" to the Trash. The copies in the other folder stay untouched."
+            message = buildString {
+                if (s.wholeStorage) {
+                    append(
+                        "$count file(s) (${Formatters.bytes(bytes)}) will be moved to the " +
+                            "Trash. One copy of every file is always kept, and nothing " +
+                            "leaves the Trash until you empty it."
+                    )
+                } else {
+                    append(
+                        "$count duplicate file(s) (${Formatters.bytes(bytes)}) will be moved " +
+                            "from \"$folderName\" to the Trash. The copies in the other " +
+                            "folder stay untouched."
+                    )
+                }
+                // Without a deep compare these were matched on name, type and
+                // size alone, so two unrelated files of the same size pair up.
+                // The setup screen says so; at the point of deleting, say it again.
+                if (!s.deepCompare) {
+                    append(
+                        "\n\nThese were matched by name and size only — their contents " +
+                            "were not compared, so files that merely look alike can be " +
+                            "included. Run the scan again with \"Deep compare\" on to be certain."
+                    )
+                }
             },
             icon = Icons.Rounded.DeleteOutline,
             destructive = true,
