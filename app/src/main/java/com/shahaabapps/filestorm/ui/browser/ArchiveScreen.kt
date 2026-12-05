@@ -284,16 +284,24 @@ fun ArchiveScreen(path: String, onBack: () -> Unit, onOpenFolder: (String) -> Un
     progress?.let { ArchiveWorkingDialog("Extracting", it) }
 
     outcome?.let { result ->
+        // Stopping it yourself is not a failure, and saying so in red with
+        // "Extraction failed" reads like something went wrong.
+        val stopped = !result.ok && result.error == "Cancelled"
         com.shahaabapps.filestorm.ui.components.FsDialog(
-            title = if (result.ok) "Extracted" else "Extraction failed",
-            message = if (result.ok) {
-                "${result.files} file(s) · ${Formatters.bytes(result.bytes)} written to " +
-                    result.target.replace(FileRepository.rootPath, "Internal storage")
-            } else {
-                result.error ?: "Unknown error"
+            title = when {
+                result.ok -> "Extracted"
+                stopped -> "Extraction stopped"
+                else -> "Extraction failed"
+            },
+            message = when {
+                result.ok ->
+                    "${result.files} file(s) · ${Formatters.bytes(result.bytes)} written to " +
+                        result.target.replace(FileRepository.rootPath, "Internal storage")
+                stopped -> "Nothing was extracted. The folder is as you left it."
+                else -> result.error ?: "Unknown error"
             },
             icon = if (result.ok) Icons.Rounded.CheckCircleOutline else Icons.Rounded.ErrorOutline,
-            destructive = !result.ok,
+            destructive = !result.ok && !stopped,
             confirmText = if (result.ok) "Open Folder" else "OK",
             dismissText = if (result.ok) "Done" else null,
             onDismiss = { outcome = null },

@@ -195,6 +195,7 @@ object ArchiveReader {
         onProgress: (ArchiveManager.Progress) -> Unit,
     ): ArchiveManager.Outcome = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
+        ArchiveManager.beginRun()
         val listing = list(archive)
             ?: return@withContext ArchiveManager.Outcome(
                 false, 0, 0, destination.absolutePath, "This file is not a readable archive",
@@ -210,6 +211,9 @@ object ArchiveReader {
 
         var files = 0
         var bytes = 0L
+        // Everything this run created, so cancelling can put the
+        // destination back the way it was found.
+        val created = mutableListOf<File>()
 
         fun target(name: String): File? = safeExtractTarget(destination, name)
 
@@ -227,6 +231,7 @@ object ArchiveReader {
                         val limit = if (declared >= 0) {
                             minOf(buffer.size.toLong(), declared - written).toInt()
                         } else buffer.size
+                        if (ArchiveManager.isCancelled) error("Cancelled")
                         if (limit <= 0) break
                         val read = input.read(buffer, 0, limit)
                         if (read <= 0) break
@@ -253,6 +258,7 @@ object ArchiveReader {
                 part.delete()
                 return null
             }
+            created.add(dest)
             return dest
         }
 
@@ -261,6 +267,7 @@ object ArchiveReader {
                 ArchiveFormat.ZIP -> {
                     ZipFile(archive).use { zf ->
                         wanted.forEach { entry ->
+                            if (ArchiveManager.isCancelled) error("Cancelled")
                             val out = target(entry.name) ?: return@forEach
                             val zipEntry = zf.getEntry(entry.name) ?: return@forEach
                             val made = zf.getInputStream(zipEntry).use { input ->
@@ -282,6 +289,7 @@ object ArchiveReader {
                     stream.use { input ->
                         val header = ByteArray(TAR_BLOCK)
                         while (true) {
+                            if (ArchiveManager.isCancelled) error("Cancelled")
                             if (!input.readFully(header)) break
                             if (header.all { it == 0.toByte() }) break
                             val name = header.string(0, 100)
@@ -341,6 +349,17 @@ object ArchiveReader {
             }
         }
 
+        // A cancel puts back what it found. Nothing here overwrites -- a
+        // name already taken becomes "name (1)" -- so every file this run
+        // made is one that was not there before, and removing them leaves
+        // the folder as the user left it rather than half unpacked.
+        if (ArchiveManager.isCancelled) {
+            created.forEach { it.delete() }
+            created.mapNotNull { it.parentFile }.distinct().forEach { pruneEmpty(it, destination) }
+            files = 0
+            bytes = 0L
+        }
+
         ArchiveManager.Outcome(
             ok = error == null && files > 0,
             files = files,
@@ -348,6 +367,22 @@ object ArchiveReader {
             target = destination.absolutePath,
             error = error ?: if (files == 0) "Nothing was extracted" else null,
         )
+    }
+
+    /**
+     * Removes the folders an abandoned extraction made, up to but never
+     * including [stop]. Only empty ones go, so a folder that was already
+     * there with something in it is left alone.
+     */
+    private fun pruneEmpty(from: File, stop: File) {
+        var dir: File? = from
+        val root = stop.absolutePath
+        while (dir != null && dir.absolutePath != root &&
+            dir.absolutePath.startsWith(root + File.separator)
+        ) {
+            if (dir.list()?.isEmpty() != true || !dir.delete()) return
+            dir = dir.parentFile
+        }
     }
 
     // ── Small helpers for the tar reader ───────────────────────────────

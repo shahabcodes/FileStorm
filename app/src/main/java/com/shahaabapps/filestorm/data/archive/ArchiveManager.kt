@@ -79,6 +79,23 @@ object ArchiveManager {
         paused = false
     }
 
+    /**
+     * Shared with ArchiveReader, which runs the extraction half of this and
+     * has no flags of its own. The screen's Cancel button calls cancel() on
+     * this object whichever of the two is working.
+     */
+    internal val isCancelled: Boolean get() = cancelled
+
+    /**
+     * Clears what a previous run left behind. A cancel that arrives after the
+     * work has stopped used to sit on the singleton until the next zip() or
+     * unzip() reset it, and the operation after that gave up at once.
+     */
+    internal fun beginRun() {
+        cancelled = false
+        paused = false
+    }
+
     fun pause() {
         paused = true
     }
