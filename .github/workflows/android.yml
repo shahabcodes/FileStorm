@@ -3,6 +3,9 @@ name: Build APK
 on:
   push:
     branches: [main]
+  # Lets a build be started by hand against any ref, which is how a change
+  # is tried on the Linux runner without pushing it to main.
+  workflow_dispatch:
 
 permissions:
   contents: write

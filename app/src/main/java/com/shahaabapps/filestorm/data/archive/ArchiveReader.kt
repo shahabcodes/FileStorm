@@ -63,6 +63,31 @@ internal fun uniqueExtractTarget(out: File): File {
     return candidate
 }
 
+/**
+ * Where an archive entry called [name] may be written under [destination], or
+ * null when it names its way out of it.
+ *
+ * Two checks, because each one alone leaves a hole:
+ *
+ * A '..' segment is refused before anything is resolved, so an entry never
+ * gets to depend on where the destination happens to sit.
+ *
+ * Then the resolved path has to be the destination itself or sit beneath its
+ * separator. Comparing the strings alone is not enough: a destination of
+ * .../DCIM/Camera is a prefix of .../DCIM/Camera2, so every sibling folder
+ * whose name merely starts the same way would have been fair game.
+ *
+ * Both separators are split on, so the rule reads the same on the JVM the
+ * tests run on as it does on the device.
+ */
+internal fun safeExtractTarget(destination: File, name: String): File? {
+    if (name.split('/', '\\').any { it == ".." }) return null
+    val out = File(destination, name)
+    val root = destination.canonicalPath
+    val path = out.canonicalPath
+    return if (path == root || path.startsWith(root + File.separator)) out else null
+}
+
 object ArchiveReader {
 
     private const val TAR_BLOCK = 512
@@ -185,14 +210,8 @@ object ArchiveReader {
 
         var files = 0
         var bytes = 0L
-        val root = destination.canonicalPath
 
-        fun target(name: String): File? {
-            val out = File(destination, name)
-            // Zip slip: an entry may name its way out of the destination with
-            // ../ and overwrite something it has no business touching.
-            return if (out.canonicalPath.startsWith(root)) out else null
-        }
+        fun target(name: String): File? = safeExtractTarget(destination, name)
 
         fun write(input: InputStream, out: File, name: String, declared: Long): File? {
             out.parentFile?.mkdirs()

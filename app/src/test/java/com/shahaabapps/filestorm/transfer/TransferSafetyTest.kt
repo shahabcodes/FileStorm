@@ -39,19 +39,63 @@ class TransferSafetyTest {
         throw AssertionError("transfer did not finish: ${TransferManager.state.value.state}")
     }
 
-    @Test
-    fun `a folder that cannot be listed fails its item and keeps the source`() {
+    /** A tree with a subfolder the process is not allowed to list. */
+    private fun lockedTree(): Pair<File, File> {
         val src = tmp.newFolder("source")
         val tree = File(src, "album")
         val locked = File(tree, "private")
         locked.mkdirs()
         File(locked, "secret.jpg").writeBytes(ByteArray(2048) { 0x11 })
         File(tree, "visible.jpg").writeBytes(ByteArray(1024) { 0x22 })
-
-        // Only some filesystems can do this. Where they cannot there is nothing
-        // to test, rather than something that silently passes.
         locked.setExecutable(false)
         locked.setReadable(false)
+        return tree to locked
+    }
+
+    @Test
+    fun `a folder that cannot be listed fails its item and keeps the source`() {
+        val (tree, locked) = lockedTree()
+
+        // Only some filesystems can deny this. Where they cannot there is
+        // nothing to test, rather than something that silently passes.
+        try {
+            assumeTrue(
+                "this filesystem still lists an unreadable folder",
+                locked.listFiles() == null,
+            )
+
+            val dest = tmp.newFolder("dest")
+            // COPY, because a same-volume MOVE never reaches copyRecursive --
+            // see the next test. This is the path that walks the tree, and the
+            // one where mistaking null for "empty" loses a subtree.
+            assertTrue(
+                TransferManager.start(
+                    listOf(FsEntry.from(tree)), dest.absolutePath, TransferOp.COPY,
+                )
+            )
+            val job = await()
+
+            assertEquals(ItemStatus.FAILED, job.items.single().status)
+            assertTrue(
+                "the source tree was removed after a copy that never happened",
+                tree.isDirectory,
+            )
+            assertFalse(
+                "an unreadable folder was reported copied as an empty one",
+                File(dest, "album/private/secret.jpg").exists(),
+            )
+        } finally {
+            locked.setReadable(true)
+            locked.setExecutable(true)
+        }
+        assertTrue(File(locked, "secret.jpg").isFile)
+    }
+
+    @Test
+    fun `a move on one volume carries an unreadable subfolder across whole`() {
+        val (tree, locked) = lockedTree()
+        val moved = File(tmp.root, "dest/album/private")
+
         try {
             assumeTrue(
                 "this filesystem still lists an unreadable folder",
@@ -66,16 +110,23 @@ class TransferSafetyTest {
             )
             val job = await()
 
-            assertEquals(ItemStatus.FAILED, job.items.single().status)
-            assertTrue(
-                "the source tree was removed after a copy that never happened",
-                tree.isDirectory,
-            )
+            // A rename moves the whole subtree at once, so a folder this
+            // process cannot read is no obstacle and nothing is left behind.
+            // Were this ever to report FAILED, the fast path has stopped
+            // working and the copy below it is what has to be trusted.
+            assertEquals(ItemStatus.DONE, job.items.single().status)
+            assertFalse("the source survived a move", tree.exists())
+            assertTrue("the folder did not arrive", moved.isDirectory)
         } finally {
             locked.setReadable(true)
             locked.setExecutable(true)
+            moved.setReadable(true)
+            moved.setExecutable(true)
         }
-        assertTrue(File(locked, "secret.jpg").isFile)
+        assertTrue(
+            "the file inside the unreadable folder was lost in the move",
+            File(moved, "secret.jpg").isFile,
+        )
     }
 
     /**

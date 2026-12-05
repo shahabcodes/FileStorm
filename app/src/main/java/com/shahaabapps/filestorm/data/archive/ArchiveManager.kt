@@ -312,7 +312,6 @@ object ArchiveManager {
         var doneFiles = 0
         var doneDirs = 0
         var bytesDone = 0L
-        val destRoot = destination.canonicalPath
 
         val result = runCatching {
             ZipInputStream(FileInputStream(archive).buffered()).use { zis ->
@@ -320,11 +319,11 @@ object ArchiveManager {
                 while (true) {
                     if (cancelled) error("Cancelled")
                     val entry = zis.nextEntry ?: break
-                    val outFile = File(destination, entry.name)
-                    // Zip-slip guard: an entry must never resolve outside the target.
-                    if (!outFile.canonicalPath.startsWith(destRoot + File.separator) &&
-                        outFile.canonicalPath != destRoot
-                    ) {
+                    // Zip-slip guard: an entry must never resolve outside the
+                    // target. Shared with ArchiveReader so the two extraction
+                    // paths cannot drift apart again.
+                    val outFile = safeExtractTarget(destination, entry.name)
+                    if (outFile == null) {
                         zis.closeEntry()
                         continue
                     }
