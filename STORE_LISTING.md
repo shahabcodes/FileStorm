@@ -109,6 +109,22 @@ nothing is shared.
 
 ## Release notes — "What's new" (500)
 
+### 1.88 (versionCode 89)
+
+```
+Fixes from a full audit of the file-handling code.
+
+• Extract no longer overwrites files whose name matches an entry
+• Cancel really stops an extraction, leaving the folder as it was
+• Archive entries can't be written outside the folder you picked
+• Trash is crash-safe: a deleted file ends up in place or in the trash
+• Duplicate and cleanup deletes compare files byte for byte, not name and size
+• An interrupted vault lock no longer leaves a folder half-encrypted
+• .tar.gz extraction fixed
+```
+
+<details><summary>1.81 and earlier</summary>
+
 ```
 • Encrypt any folder with a passphrase — names, dates and structure hidden and
   restored exactly. Take one file back out without unlocking the rest.
@@ -117,6 +133,8 @@ nothing is shared.
 • Settings reorganised, with search.
 • Much smaller download.
 ```
+
+</details>
 
 ---
 
